@@ -1,3 +1,30 @@
+server:
+  port: 8080
+
 spring:
   application:
     name: notes
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/notes_assistant?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: root
+    password: 123456
+  ai:
+    openai:
+      base-url: http://127.0.0.1:3425/v1
+      api-key: magpie
+      chat:
+        model: auto/gpt-6-luna
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+
+sa-token:
+  token-name: satoken
+  timeout: 2592000
+  active-timeout: -1
+  is-concurrent: true
+  is-share: true
+  token-style: uuid
+  is-log: false
