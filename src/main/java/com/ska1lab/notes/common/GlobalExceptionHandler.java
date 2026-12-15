@@ -9,6 +9,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.stream.Collectors;
 
@@ -42,6 +43,13 @@ public class GlobalExceptionHandler {
                 .collect(Collectors.joining("；"));
         return ResponseEntity.badRequest()
                 .body(Result.fail(400, message.isBlank() ? "参数校验失败" : message));
+    }
+
+    /** 静态资源或未知路径不存在时返回 HTTP 404，避免被兜底异常处理打印成 500 堆栈。 */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<Result<Void>> handleNotFound(NoResourceFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Result.fail(404, "资源不存在：" + ex.getResourcePath()));
     }
 
     /** 兜底捕获未预期的系统异常，避免向前端暴露堆栈细节。 */

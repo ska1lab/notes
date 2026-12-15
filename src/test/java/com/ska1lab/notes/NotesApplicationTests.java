@@ -50,10 +50,15 @@ class NotesApplicationTests {
 
     @Test
     void contextLoadsAndAuthNoteCrudAndToolsWork() throws Exception {
-        // 1. 未登录访问受保护接口返回 401
+        // 1. 未登录访问受保护接口返回 401；缺失静态资源返回 404 且图标可正常访问
         mockMvc.perform(get("/api/notes"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(401));
+        mockMvc.perform(get("/favicon.ico"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
+        mockMvc.perform(get("/favicon.svg"))
+                .andExpect(status().isOk());
 
         String uniqueUsername = "test_user_" + System.currentTimeMillis();
         Long createdUserId = null;
