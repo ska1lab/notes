@@ -1,14 +1,17 @@
 <script setup>
 import 'vue-sonner/style.css'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useDebounceFn } from '@vueuse/core'
 import { toast } from 'vue-sonner'
 import { cn } from 'cn'
 import {
   BookOpenIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
   CodeIcon,
   EyeIcon,
   FileTextIcon,
+  ListTreeIcon,
   LogOutIcon,
   PlusIcon,
   QuoteIcon,
@@ -33,6 +36,11 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import {
   Empty,
   EmptyContent,
@@ -86,6 +94,7 @@ const modelName = ref('auto/gpt-6-luna')
 const notes = ref([])
 const categories = ref([])
 const activeNoteId = ref(null)
+const globalStats = reactive({ total: 0, mastered: 0 })
 
 const filters = reactive({
   keyword: '',
@@ -103,15 +112,69 @@ const editor = reactive({
   reviewCount: 0,
 })
 
+const savedSnapshot = reactive({
+  title: '',
+  category: '默认分类',
+  content: '',
+  summary: '',
+})
+const hasDraft = ref(false)
+const outline = ref([])
+const outlineOpen = ref(true)
+const markdownEditorRef = ref(null)
+const sourceTextareaRef = ref(null)
+
+const unsavedDialogOpen = ref(false)
+const pendingAction = ref(null)
+
 const viewMode = ref('rich') // rich | source
 const saving = ref(false)
 const pendingSelection = ref('')
 const lockedSelection = ref('')
 
-const activeNote = computed(() => notes.value.find((n) => n.id === activeNoteId.value) || null)
-const masteredTotal = computed(() => notes.value.filter((n) => n.mastered).length)
+let loadSeq = 0
+let outlineSeq = 0
+
+const activeNote = computed(() => {
+  const fromList = notes.value.find((n) => n.id === activeNoteId.value)
+  if (fromList) return fromList
+  if (!editor.id) return null
+  return {
+    id: editor.id,
+    title: editor.title,
+    category: editor.category,
+    content: editor.content,
+    summary: editor.summary,
+    mastered: editor.mastered,
+    reviewCount: editor.reviewCount,
+  }
+})
+const hasActiveFilter = computed(() =>
+  Boolean(
+    filters.keyword.trim() ||
+    (filters.category && filters.category !== ALL_CATEGORY) ||
+    filters.mastered !== 'all',
+  ),
+)
+const isDirty = computed(() =>
+  Boolean(
+    (editor.id || hasDraft.value) &&
+    (editor.title !== savedSnapshot.title ||
+      editor.category !== savedSnapshot.category ||
+      editor.content !== savedSnapshot.content ||
+      editor.summary !== savedSnapshot.summary),
+  ),
+)
+
+function updateSavedSnapshot(source) {
+  savedSnapshot.title = source.title || ''
+  savedSnapshot.category = source.category || '默认分类'
+  savedSnapshot.content = source.content || ''
+  savedSnapshot.summary = source.summary || ''
+}
 
 function syncEditor(note) {
+  hasDraft.value = false
   if (!note) {
     editor.id = null
     editor.title = ''
@@ -120,6 +183,7 @@ function syncEditor(note) {
     editor.summary = ''
     editor.mastered = false
     editor.reviewCount = 0
+    updateSavedSnapshot(editor)
     return
   }
   editor.id = note.id
@@ -129,9 +193,33 @@ function syncEditor(note) {
   editor.summary = note.summary || ''
   editor.mastered = Boolean(note.mastered)
   editor.reviewCount = note.reviewCount || 0
+  updateSavedSnapshot(editor)
 }
 
-async function loadMetaAndNotes(preserveSelection = true) {
+async function loadOutline(noteId) {
+  const seq = ++outlineSeq
+  if (!noteId) {
+    outline.value = []
+    return
+  }
+  try {
+    const items = await apiRequest(`/api/notes/${noteId}/outline`)
+    if (seq !== outlineSeq || activeNoteId.value !== noteId) return
+    outline.value = Array.isArray(items) ? items : []
+  } catch (err) {
+    if (err.status === 401) {
+      handleAuthExpired()
+    } else if (seq === outlineSeq) {
+      outline.value = []
+    }
+  }
+}
+
+async function loadMetaAndNotes(
+  preserveSelection = true,
+  { preserveDirtyEditor = false, refreshStats = false } = {},
+) {
+  const seq = ++loadSeq
   const params = new URLSearchParams()
   if (filters.category && filters.category !== ALL_CATEGORY) {
     params.set('category', filters.category)
@@ -141,18 +229,49 @@ async function loadMetaAndNotes(preserveSelection = true) {
   if (filters.keyword.trim()) params.set('keyword', filters.keyword.trim())
 
   const query = params.toString() ? `?${params.toString()}` : ''
-  const [noteList, categoryList] = await Promise.all([
+  const shouldFetchAllForStats = hasActiveFilter.value && refreshStats
+
+  const requests = [
     apiRequest(`/api/notes${query}`),
     apiRequest('/api/notes/categories'),
-  ])
+  ]
+  if (shouldFetchAllForStats) {
+    requests.push(apiRequest('/api/notes'))
+  }
+
+  const [noteList, categoryList, allNotesList] = await Promise.all(requests)
+  if (seq !== loadSeq) return
 
   notes.value = noteList
   categories.value = categoryList
+
+  if (!hasActiveFilter.value) {
+    globalStats.total = noteList.length
+    globalStats.mastered = noteList.filter((n) => n.mastered).length
+  } else if (allNotesList) {
+    globalStats.total = allNotesList.length
+    globalStats.mastered = allNotesList.filter((n) => n.mastered).length
+  }
+
+  if (preserveDirtyEditor && isDirty.value && (editor.id || hasDraft.value)) {
+    const matched = editor.id ? noteList.find((n) => n.id === editor.id) : null
+    if (matched) {
+      editor.mastered = Boolean(matched.mastered)
+      editor.reviewCount = matched.reviewCount || 0
+      if (editor.summary === savedSnapshot.summary) {
+        editor.summary = matched.summary || ''
+        savedSnapshot.summary = editor.summary
+      }
+      await loadOutline(matched.id)
+    }
+    return
+  }
 
   if (preserveSelection && activeNoteId.value) {
     const matched = noteList.find((n) => n.id === activeNoteId.value)
     if (matched) {
       syncEditor(matched)
+      await loadOutline(matched.id)
       return
     }
   }
@@ -160,11 +279,20 @@ async function loadMetaAndNotes(preserveSelection = true) {
   if (noteList.length > 0) {
     activeNoteId.value = noteList[0].id
     syncEditor(noteList[0])
+    await loadOutline(noteList[0].id)
   } else {
     activeNoteId.value = null
     syncEditor(null)
+    outline.value = []
   }
 }
+
+const debouncedSearch = useDebounceFn(() => {
+  loadMetaAndNotes(true, { preserveDirtyEditor: true }).catch((err) => {
+    if (err.status === 401) handleAuthExpired()
+    else toast.error(err.message || '检索失败')
+  })
+}, 280)
 
 async function onAuthenticated(user) {
   currentUser.value = user
@@ -174,15 +302,27 @@ async function onAuthenticated(user) {
   } catch {
     // 使用默认模型标识
   }
-  await loadMetaAndNotes(false)
+  await loadMetaAndNotes(false, { refreshStats: true })
+}
+
+function resetWorkspaceState() {
+  notes.value = []
+  categories.value = []
+  activeNoteId.value = null
+  globalStats.total = 0
+  globalStats.mastered = 0
+  outline.value = []
+  unsavedDialogOpen.value = false
+  pendingAction.value = null
+  pendingSelection.value = ''
+  lockedSelection.value = ''
+  syncEditor(null)
 }
 
 function handleAuthExpired() {
   setToken('')
   currentUser.value = null
-  notes.value = []
-  activeNoteId.value = null
-  syncEditor(null)
+  resetWorkspaceState()
   toast.error('登录状态已过期，请重新登录')
 }
 
@@ -194,20 +334,35 @@ async function logout() {
   }
   setToken('')
   currentUser.value = null
-  notes.value = []
-  activeNoteId.value = null
-  syncEditor(null)
+  resetWorkspaceState()
   toast.success('已退出登录')
 }
 
-function selectNote(note) {
+function runWithUnsavedGuard(action) {
+  if (isDirty.value) {
+    pendingAction.value = action
+    unsavedDialogOpen.value = true
+    return
+  }
+  action()
+}
+
+function doSelectNote(note) {
   activeNoteId.value = note.id
   syncEditor(note)
   pendingSelection.value = ''
   lockedSelection.value = ''
+  loadOutline(note.id)
 }
 
-function startNewNote() {
+function selectNote(note) {
+  if (note.id === activeNoteId.value && !hasDraft.value) {
+    return
+  }
+  runWithUnsavedGuard(() => doSelectNote(note))
+}
+
+function doStartNewNote() {
   activeNoteId.value = null
   syncEditor({
     id: null,
@@ -218,15 +373,37 @@ function startNewNote() {
     mastered: false,
     reviewCount: 0,
   })
+  hasDraft.value = true
+  outline.value = []
   viewMode.value = 'rich'
   pendingSelection.value = ''
   lockedSelection.value = ''
 }
 
+function startNewNote() {
+  runWithUnsavedGuard(doStartNewNote)
+}
+
+function confirmDiscardAndSwitch() {
+  unsavedDialogOpen.value = false
+  const action = pendingAction.value
+  pendingAction.value = null
+  action?.()
+}
+
+async function confirmSaveAndSwitch() {
+  const ok = await saveNote()
+  if (!ok) return
+  unsavedDialogOpen.value = false
+  const action = pendingAction.value
+  pendingAction.value = null
+  action?.()
+}
+
 async function saveNote() {
   if (!editor.title.trim() || !editor.content.trim()) {
     toast.error('笔记标题和正文不能为空')
-    return
+    return false
   }
 
   saving.value = true
@@ -249,10 +426,13 @@ async function saveNote() {
     }
 
     activeNoteId.value = saved.id
-    await loadMetaAndNotes(true)
+    syncEditor(saved)
+    await loadMetaAndNotes(true, { refreshStats: true })
+    return true
   } catch (err) {
     if (err.status === 401) handleAuthExpired()
     else toast.error(err.message)
+    return false
   } finally {
     saving.value = false
   }
@@ -265,8 +445,10 @@ async function toggleReview() {
       `/api/notes/${editor.id}/review?mastered=${!editor.mastered}`,
       { method: 'PATCH' },
     )
+    editor.mastered = Boolean(updated.mastered)
+    editor.reviewCount = updated.reviewCount || 0
     toast.success(updated.mastered ? '已标记为已掌握并记录复习' : '已设为待复习')
-    await loadMetaAndNotes(true)
+    await loadMetaAndNotes(true, { preserveDirtyEditor: true, refreshStats: true })
   } catch (err) {
     if (err.status === 401) handleAuthExpired()
     else toast.error(err.message)
@@ -278,8 +460,10 @@ async function deleteNote() {
   try {
     await apiRequest(`/api/notes/${editor.id}`, { method: 'DELETE' })
     activeNoteId.value = null
+    syncEditor(null)
+    outline.value = []
     toast.success('笔记已删除')
-    await loadMetaAndNotes(false)
+    await loadMetaAndNotes(false, { refreshStats: true })
   } catch (err) {
     if (err.status === 401) handleAuthExpired()
     else toast.error(err.message)
@@ -309,7 +493,7 @@ function handleAskAiFromEditor(text) {
 function handleMasteredFilterChange(value) {
   if (value) {
     filters.mastered = value
-    loadMetaAndNotes(true)
+    loadMetaAndNotes(true, { preserveDirtyEditor: true })
   }
 }
 
@@ -320,7 +504,63 @@ function handleViewModeChange(value) {
   }
 }
 
+function jumpToOutline(item, index) {
+  if (viewMode.value === 'rich') {
+    markdownEditorRef.value?.scrollToHeading(item, index)
+    return
+  }
+
+  const textarea = sourceTextareaRef.value?.$el
+  if (!textarea) return
+
+  const lines = (editor.content || '').split(/\r?\n/)
+  let inCodeBlock = false
+  let headingIdx = -1
+  let charOffset = 0
+  let targetLine = -1
+  let targetStart = 0
+  let targetEnd = 0
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const trimmed = line.trim()
+    if (trimmed.startsWith('```')) {
+      inCodeBlock = !inCodeBlock
+    } else if (!inCodeBlock && /^#{1,6}\s+.+/.test(trimmed)) {
+      headingIdx++
+      if (headingIdx === index) {
+        targetLine = i
+        targetStart = charOffset
+        targetEnd = charOffset + line.length
+        break
+      }
+    }
+    charOffset += line.length + 1
+  }
+
+  if (targetLine < 0) return
+
+  textarea.focus()
+  textarea.setSelectionRange(targetStart, targetEnd)
+  const viewport = textarea.closest('[data-slot="scroll-area-viewport"]')
+  if (viewport && lines.length > 0) {
+    const ratio = targetLine / lines.length
+    viewport.scrollTo({
+      top: Math.max(0, ratio * viewport.scrollHeight - 40),
+      behavior: 'smooth',
+    })
+  }
+}
+
+function handleBeforeUnload(e) {
+  if (isDirty.value) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('beforeunload', handleBeforeUnload)
   if (!getToken()) {
     checkingAuth.value = false
     return
@@ -333,6 +573,10 @@ onMounted(async () => {
   } finally {
     checkingAuth.value = false
   }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', handleBeforeUnload)
 })
 </script>
 
@@ -353,8 +597,8 @@ onMounted(async () => {
             <BookOpenIcon class="size-4 text-primary" />
             <span class="truncate">知拾 · 笔记复习助手</span>
           </div>
-          <Badge variant="secondary">共 {{ notes.length }} 篇</Badge>
-          <Badge variant="outline">已掌握 {{ masteredTotal }} 篇</Badge>
+          <Badge variant="secondary">共 {{ globalStats.total }} 篇</Badge>
+          <Badge variant="outline">已掌握 {{ globalStats.mastered }} 篇</Badge>
         </div>
 
         <div class="flex items-center gap-2.5 shrink-0">
@@ -389,13 +633,13 @@ onMounted(async () => {
                   <InputGroupInput
                     v-model="filters.keyword"
                     placeholder="搜索标题或正文..."
-                    @input="loadMetaAndNotes(true)"
+                    @input="debouncedSearch"
                   />
                 </InputGroup>
 
                 <Select
                   :model-value="filters.category"
-                  @update:model-value="(val) => { filters.category = val; loadMetaAndNotes(true) }"
+                  @update:model-value="(val) => { filters.category = val; loadMetaAndNotes(true, { preserveDirtyEditor: true }) }"
                 >
                   <SelectTrigger class="w-full">
                     <SelectValue placeholder="全部分类" />
@@ -426,6 +670,13 @@ onMounted(async () => {
 
               <ScrollArea class="min-h-0 flex-1 overflow-hidden">
                 <div class="flex flex-col gap-2 p-2.5">
+                  <div
+                    v-if="hasActiveFilter"
+                    class="px-1 text-xs text-muted-foreground"
+                  >
+                    当前筛选命中 {{ notes.length }} 篇
+                  </div>
+
                   <Empty v-if="notes.length === 0" class="border border-dashed">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
@@ -470,7 +721,7 @@ onMounted(async () => {
           <!-- 中间：笔记阅读划词与编辑区 -->
           <ResizablePanel :default-size="45" :min-size="30">
             <main class="flex h-full min-h-0 flex-col bg-background">
-              <Empty v-if="!editor.id && !editor.title" class="h-full border-0">
+              <Empty v-if="!editor.id && !hasDraft" class="h-full border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
                     <BookOpenIcon />
@@ -522,6 +773,10 @@ onMounted(async () => {
                     <SaveIcon v-else data-icon="inline-start" />
                     {{ saving ? '保存中...' : '保存' }}
                   </Button>
+
+                  <Badge v-if="isDirty" variant="secondary" class="text-xs">
+                    未保存
+                  </Badge>
 
                   <Tooltip v-if="editor.id">
                     <TooltipTrigger as-child>
@@ -575,6 +830,51 @@ onMounted(async () => {
                   </Alert>
                 </div>
 
+                <!-- 章节大纲（接通 GET /api/notes/{id}/outline） -->
+                <div v-if="editor.id" class="border-b bg-muted/15 px-4 py-2">
+                  <Collapsible v-model:open="outlineOpen">
+                    <div class="flex items-center justify-between gap-2">
+                      <CollapsibleTrigger as-child>
+                        <Button variant="ghost" size="xs" type="button" class="gap-1.5 px-1.5">
+                          <ListTreeIcon class="size-3.5 text-primary" />
+                          <span>章节大纲 ({{ outline.length }})</span>
+                          <ChevronDownIcon
+                            :class="cn('size-3.5 transition-transform', outlineOpen ? 'rotate-180' : '')"
+                          />
+                        </Button>
+                      </CollapsibleTrigger>
+                      <span v-if="isDirty" class="text-xs text-muted-foreground">
+                        内容已修改，保存后同步大纲
+                      </span>
+                    </div>
+
+                    <CollapsibleContent>
+                      <div
+                        v-if="outline.length > 0"
+                        class="mt-1.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pt-0.5"
+                      >
+                        <Button
+                          v-for="(item, idx) in outline"
+                          :key="`${item.anchor}-${idx}`"
+                          variant="outline"
+                          size="xs"
+                          type="button"
+                          class="max-w-full font-normal"
+                          @click="jumpToOutline(item, idx)"
+                        >
+                          <span class="font-mono text-[11px] text-muted-foreground">
+                            H{{ item.level }}
+                          </span>
+                          <span class="truncate">{{ item.title }}</span>
+                        </Button>
+                      </div>
+                      <p v-else class="mt-1 text-xs text-muted-foreground">
+                        当前笔记暂无 Markdown 标题（使用 # / ## 可生成章节大纲）
+                      </p>
+                    </CollapsibleContent>
+                  </Collapsible>
+                </div>
+
                 <!-- AI 摘要卡片 -->
                 <div v-if="editor.summary" class="px-4 pt-3">
                   <Card size="sm">
@@ -593,6 +893,7 @@ onMounted(async () => {
                 <!-- 笔记正文区 -->
                 <MarkdownEditor
                   v-if="viewMode === 'rich'"
+                  ref="markdownEditorRef"
                   v-model="editor.content"
                   @ask-ai="handleAskAiFromEditor"
                 />
@@ -600,6 +901,7 @@ onMounted(async () => {
                 <ScrollArea v-else class="min-h-0 flex-1 overflow-hidden">
                   <div class="p-5">
                     <Textarea
+                      ref="sourceTextareaRef"
                       v-model="editor.content"
                       class="min-h-110 font-mono text-sm leading-relaxed"
                       placeholder="支持 Markdown 格式编写笔记内容..."
@@ -626,13 +928,37 @@ onMounted(async () => {
               :active-note="activeNote"
               :selected-text="lockedSelection"
               @clear-selection="lockedSelection = ''"
-              @notes-mutated="loadMetaAndNotes(true)"
+              @notes-mutated="loadMetaAndNotes(true, { preserveDirtyEditor: true, refreshStats: true })"
               @auth-expired="handleAuthExpired"
             />
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
     </div>
+
+    <AlertDialog
+      :open="unsavedDialogOpen"
+      @update:open="(open) => { unsavedDialogOpen = open; if (!open) pendingAction = null }"
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>当前笔记有未保存修改</AlertDialogTitle>
+          <AlertDialogDescription>
+            切换笔记或新建草稿前，是否先保存当前对《{{ editor.title || '未命名笔记' }}》的修改？
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel @click="pendingAction = null">继续编辑</AlertDialogCancel>
+          <Button variant="outline" type="button" :disabled="saving" @click="confirmDiscardAndSwitch">
+            丢弃修改
+          </Button>
+          <Button type="button" :disabled="saving" @click="confirmSaveAndSwitch">
+            <Spinner v-if="saving" data-icon="inline-start" />
+            {{ saving ? '保存中...' : '保存并切换' }}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
 
     <Toaster />
   </TooltipProvider>

@@ -220,6 +220,12 @@
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 
+.markdown-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .tiptap {
   min-height: 24rem;
   outline: none;

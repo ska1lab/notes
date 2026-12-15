@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue'
-import { marked } from 'marked'
+import { Marked } from 'marked'
 import {
   BotIcon,
   CheckCircle2Icon,
@@ -71,12 +71,44 @@ const streaming = ref(false)
 const messages = ref([])
 let abortController = null
 
-function renderMarkdown(text) {
-  const escaped = (text || '')
+function escapeHtml(text = '') {
+  return String(text)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-  return marked.parse(escaped, { breaks: true })
+    .replaceAll('"', '&quot;')
+}
+
+function isSafeUrl(url = '') {
+  const trimmed = String(url).trim()
+  return /^(https?:|mailto:|#|\/)/i.test(trimmed) || !trimmed.includes(':')
+}
+
+const safeMarked = new Marked({
+  breaks: true,
+  renderer: {
+    html({ text }) {
+      return escapeHtml(text)
+    },
+    link({ href, title, tokens }) {
+      const label = this.parser.parseInline(tokens)
+      if (!isSafeUrl(href)) return label
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
+      const external = /^https?:/i.test((href || '').trim())
+        ? ' target="_blank" rel="noopener noreferrer"'
+        : ''
+      return `<a href="${escapeHtml((href || '').trim())}"${titleAttr}${external}>${label}</a>`
+    },
+    image({ href, title, text }) {
+      if (!isSafeUrl(href)) return escapeHtml(text || '')
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
+      return `<img src="${escapeHtml((href || '').trim())}" alt="${escapeHtml(text || '')}"${titleAttr} />`
+    },
+  },
+})
+
+function renderMarkdown(text) {
+  return safeMarked.parse(text || '')
 }
 
 function stopStream() {
@@ -184,6 +216,7 @@ async function sendPrompt({ text, mode = 'qa' }) {
 }
 
 function handleEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
   if (!e.shiftKey) {
     e.preventDefault()
     sendPrompt({ text: inputText.value, mode: 'qa' })

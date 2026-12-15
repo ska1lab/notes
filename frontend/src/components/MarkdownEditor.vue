@@ -77,6 +77,51 @@ function askAiFromSelection() {
   }
 }
 
+function stripMarkdownSyntax(text) {
+  return (text || '')
+    .replaceAll(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replaceAll(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replaceAll(/`([^`]+)`/g, '$1')
+    .replaceAll(/(\*\*|__|~~)(.*?)\1/g, '$2')
+    .replaceAll(/(\*|_)(.*?)\1/g, '$2')
+    .trim()
+}
+
+function scrollToHeading(item, index) {
+  const ed = editor.value
+  if (!ed) return
+  const headings = Array.from(ed.view.dom.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+  if (headings.length === 0) return
+
+  const normalizedTitle = stripMarkdownSyntax(item?.title)
+  let target = headings[index]
+  if (
+    !target ||
+    Number(target.tagName.slice(1)) !== item?.level ||
+    (normalizedTitle && target.textContent?.trim() !== normalizedTitle)
+  ) {
+    target =
+      headings.find(
+        (el) =>
+          Number(el.tagName.slice(1)) === item?.level &&
+          el.textContent?.trim() === normalizedTitle,
+      ) ||
+      headings.find((el) => el.textContent?.trim() === normalizedTitle) ||
+      headings[index]
+  }
+  if (!target) return
+
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  try {
+    const pos = ed.view.posAtDOM(target, 0)
+    ed.chain().focus().setTextSelection(pos).run()
+  } catch {
+    // 忽略光标定位异常，保留平滑滚动效果
+  }
+}
+
+defineExpose({ scrollToHeading })
+
 onBeforeUnmount(() => {
   editor.value?.destroy()
 })

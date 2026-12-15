@@ -124,6 +124,13 @@ class NotesApplicationTests {
                     .andExpect(jsonPath("$.data.mastered").value(true))
                     .andExpect(jsonPath("$.data.reviewCount").value(1));
 
+            // 4.1 校验笔记大纲提取接口
+            mockMvc.perform(get("/api/notes/" + noteId + "/outline")
+                            .header("satoken", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[0].level").value(2))
+                    .andExpect(jsonPath("$.data[0].title").value("修订后"));
+
             // 5. 验证 NoteTools Function Calling 工具方法
             List<String> toolEvents = new ArrayList<>();
             NoteTools tools = new NoteTools(noteService, createdUserId, evt -> toolEvents.add(evt.toolName()));
